@@ -1,0 +1,18 @@
+# Betriebssystem
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Protokolle (enthalten Hostnamen, IP-Adressen und Benutzernamen)
+*.log
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# Lokale Kopien von Konfigurationen mit echten Zugangsdaten
+*.local.bak
+id_rsa
+id_ed25519
+known_hosts

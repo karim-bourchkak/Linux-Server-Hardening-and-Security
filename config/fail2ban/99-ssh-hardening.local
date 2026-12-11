@@ -1,0 +1,21 @@
+# Referenz: Fail2ban-Konfiguration fuer den gehaerteten SSH-Port
+#
+# Wird von scripts/harden-firewall.sh erzeugt und liegt im Betrieb unter
+# /etc/fail2ban/jail.d/99-ssh-hardening.local.
+#
+# backend = systemd liest das Journal statt /var/log/auth.log. Das ist auf
+# Ubuntu 22.04+ der zuverlaessige Weg, weil rsyslog dort nicht mehr
+# standardmaessig installiert ist.
+#
+# banaction = ufw setzt die Sperre direkt in der Firewall.
+
+[DEFAULT]
+bantime  = 1h
+findtime = 10m
+maxretry = 4
+banaction = ufw
+backend = systemd
+
+[sshd]
+enabled = true
+port = 2222
