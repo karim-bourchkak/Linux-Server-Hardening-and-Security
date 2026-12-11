@@ -13,10 +13,10 @@ PASS=0
 FAIL=0
 WARN=0
 
-ok()   { printf '  [ OK ] %s\n' "$*"; PASS=$(( PASS + 1 )); }
-bad()  { printf '  [FAIL] %s\n' "$*"; FAIL=$(( FAIL + 1 )); }
-warn() { printf '  [WARN] %s\n' "$*"; WARN=$(( WARN + 1 )); }
-section() { printf '\n%s\n' "$*"; }
+ok()   { local IFS=' '; printf '  [ OK ] %s\n' "$*"; PASS=$(( PASS + 1 )); }
+bad()  { local IFS=' '; printf '  [FAIL] %s\n' "$*"; FAIL=$(( FAIL + 1 )); }
+warn() { local IFS=' '; printf '  [WARN] %s\n' "$*"; WARN=$(( WARN + 1 )); }
+section() { local IFS=' '; printf '\n%s\n' "$*"; }
 
 ssh_val() {
     awk -v key="$1" '$1 == key { print $2; exit }' <<<"${SSHD_T}"
