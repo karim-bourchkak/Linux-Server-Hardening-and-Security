@@ -19,3 +19,10 @@ backend = systemd
 [sshd]
 enabled = true
 port = 2222
+# Ohne diese Zeile sieht Fail2ban unter Ubuntu 24.04+ nichts:
+# Debian setzt in jail.d/defaults-debian.conf ein veraltetes journalmatch
+# (_SYSTEMD_UNIT=ssh.service + _COMM=sshd). Seit OpenSSH 9.8 laeuft jede
+# Verbindung als eigener Prozess "sshd-session", deshalb greift der Filter
+# dort nicht mehr. Beide Prozessnamen werden hier unabhaengig von der Unit
+# abgedeckt.
+journalmatch = _COMM=sshd + _COMM=sshd-session

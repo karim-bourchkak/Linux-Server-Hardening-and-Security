@@ -167,6 +167,11 @@ backend = systemd
 [sshd]
 enabled = true
 port = ${SSH_PORT}
+# Debian setzt in jail.d/defaults-debian.conf ein veraltetes journalmatch
+# (_SYSTEMD_UNIT=ssh.service + _COMM=sshd). Seit OpenSSH 9.8 laeuft jede
+# Verbindung als eigener Prozess "sshd-session" und wird davon nicht erfasst.
+# Diese Zeile deckt beide Prozessnamen unabhaengig von der systemd-Unit ab.
+journalmatch = _COMM=sshd + _COMM=sshd-session
 EOF
 }
 
