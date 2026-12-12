@@ -102,7 +102,11 @@ preflight() {
     fi
 
     log "Zielport: ${TARGET_PORT}"
-    log "Port 22 bleibt aktiv: $( (( KEEP_LEGACY_PORT )) && echo ja || echo nein )"
+    if (( FINALIZE )); then
+        log "Modus: Finalisieren - Port 22 wird entfernt"
+    else
+        log "Port 22 bleibt aktiv: $( (( KEEP_LEGACY_PORT )) && echo ja || echo nein )"
+    fi
     log "Passwort-Anmeldung: $( (( DISABLE_PASSWORD )) && echo nein || echo ja )"
     log "Startweg: $( (( SOCKET_MODE )) && echo 'ssh.socket (Socket-Aktivierung)' || echo 'ssh.service' )"
 }
