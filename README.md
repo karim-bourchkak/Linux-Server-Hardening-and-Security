@@ -345,6 +345,9 @@ gesperrt — sonst würde sich der Server selbst aussperren.
 | T11 | Ban-Action | Eintrag in Fail2ban **und** UFW | **bestanden** (`REJECT IN 203.0.113.9`) |
 | T12 | `verify-hardening.sh` | 0 FAIL | **bestanden** (22 OK, 0 WARN, 0 FAIL) |
 
+**CI-Prüfung:** GitHub Actions prüft die Bash-Syntax und führt ShellCheck auf
+Fehlerstufe aus. Der erste Lauf war erfolgreich (Lauf 49111720546).
+
 ---
 
 ## 7. Typische Fehler und Hinweise
