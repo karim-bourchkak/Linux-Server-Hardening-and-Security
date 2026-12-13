@@ -1,5 +1,7 @@
 # Linux-Server-Härtung: SSH, Firewall und System-Baseline
 
+[![CI](https://github.com/karim-bourchkak/Linux-Server-Hardening-and-Security/actions/workflows/ci.yml/badge.svg)](https://github.com/karim-bourchkak/Linux-Server-Hardening-and-Security/actions/workflows/ci.yml)
+
 Wiederholbare Härtung eines Ubuntu-Servers: SSH nur noch per Schlüssel auf
 Port 2222, UFW als Standard-Deny-Firewall, Fail2ban als zweite Schicht,
 Kernel-Parameter und automatische Sicherheitsupdates — mit Syntaxprüfung,
@@ -11,6 +13,7 @@ Rollback-Timer und einem Prüfskript, das den Zielzustand nachweisbar macht.
 | **Umgebung** | Ubuntu 26.04.1 LTS, systemd, OpenSSH 10.2p1, UFW, Fail2ban 1.1.0 |
 | **Themen** | SSH-Härtung, UFW, Fail2ban, sysctl, Debian/Ubuntu, Bash |
 | **Bezug** | Fachinformatiker für Systemintegration |
+| **CI** | GitHub Actions: Bash-Syntax und ShellCheck (Fehlerstufe) |
 
 ---
 
