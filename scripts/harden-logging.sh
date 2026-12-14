@@ -25,6 +25,7 @@ DRY_RUN=0
 ASSUME_YES=0
 REINIT_AIDE=0
 SKIP_UPGRADE=0
+VERIFY_FAILED=0
 
 log()  { local IFS=' '; printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 warn() { local IFS=' '; printf '[%s] WARNUNG: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
@@ -126,6 +127,7 @@ set_auditd_option() {
 configure_auditd() {
     log "Audit-Regeln installieren"
     [[ -r "$AUDIT_SRC" ]] || die "Regeldatei fehlt: ${AUDIT_SRC}"
+    local rules_changed=1
 
     if (( DRY_RUN )); then
         log "[dry-run] ${AUDIT_SRC} -> ${AUDIT_DST}"
@@ -135,6 +137,7 @@ configure_auditd() {
         if [[ -f "$AUDIT_DST" ]] && cmp -s "$AUDIT_SRC" "$AUDIT_DST"; then
             chown root:root "$AUDIT_DST"
             chmod 0640 "$AUDIT_DST"
+            rules_changed=0
             log "unveraendert: ${AUDIT_DST}"
         else
             install -D -m 0640 -o root -g root "$AUDIT_SRC" "$AUDIT_DST"
@@ -164,11 +167,38 @@ configure_auditd() {
     fi
 
     systemctl enable auditd >/dev/null 2>&1 || true
-    if systemctl restart auditd; then
-        log "auditd laeuft, $(auditctl -l 2>/dev/null | grep -c '^' || true) Regeln geladen"
+
+    # Ein laufender Dienst sagt nichts darueber aus, ob die Regeln angekommen sind.
+    # Deshalb wird die tatsaechlich geladene Regelmenge gegen die Datei geprueft.
+    local expected loaded enabled i
+    expected="$(grep -cE '^-(w|a) ' "$AUDIT_DST" || true)"
+
+    if (( rules_changed )) || ! systemctl is-active --quiet auditd; then
+        if ! systemctl restart auditd; then
+            warn "auditd konnte nicht gestartet werden. journalctl -u auditd pruefen."
+            VERIFY_FAILED=1
+            return 0
+        fi
     else
-        warn "auditd konnte nicht gestartet werden. journalctl -u auditd pruefen."
+        log "Regeln unveraendert, auditd laeuft bereits"
     fi
+
+    # augenrules laedt die Regeln erst kurz nach dem Dienststart. Ohne Wartezeit
+    # meldet das Skript sonst falsche Zahlen (beobachtet auf einer echten VM).
+    for i in $(seq 1 20); do
+        loaded="$(auditctl -l 2>/dev/null | grep -cE '^-(w|a) ' || true)"
+        enabled="$(auditctl -s 2>/dev/null | awk '$1 == "enabled" {print $2; exit}')"
+        if [[ "${loaded}" == "${expected}" && "${enabled:-}" == "2" ]]; then
+            log "auditd laeuft: ${loaded}/${expected} Regeln geladen, enabled=2"
+            return 0
+        fi
+        sleep 1
+    done
+
+    warn "Nach 20s: ${loaded:-0} von ${expected} Regeln geladen, enabled=${enabled:-unbekannt}"
+    warn "Diagnose: sudo auditctl -R ${AUDIT_DST}; journalctl -u audit-rules.service"
+    warn "Bei enabled=2 sind Aenderungen erst nach einem Neustart moeglich."
+    VERIFY_FAILED=1
 }
 
 configure_aide() {
@@ -246,6 +276,10 @@ main() {
 
     log "Fertig."
     summary
+
+    if (( VERIFY_FAILED )); then
+        die "Pruefung fehlgeschlagen - siehe Warnungen oben."
+    fi
 }
 
 main "$@"

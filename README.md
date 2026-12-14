@@ -96,8 +96,10 @@ Projekts und wird in Abschnitt 7 ausführlich erklärt.
 
 | Komponente | Wert |
 |---|---|
-| Testsystem | Ubuntu 26.04.1 LTS (WSL2, systemd aktiv) |
-| Kernel | 6.18.58.1-microsoft-standard-WSL2 |
+| Testsystem (SSH/UFW/Fail2ban) | Ubuntu 26.04.1 LTS (WSL2, systemd aktiv) |
+| Kernel (WSL2) | 6.18.58.1-microsoft-standard-WSL2 |
+| Verifikations-VM (auditd/AIDE/TOTP) | Ubuntu 26.04.1 LTS, VirtualBox 7.2.16 |
+| Kernel (VM) | 7.0.0-30-generic |
 | SSH | OpenSSH 10.2p1 Ubuntu-2ubuntu3.8 |
 | Firewall | UFW, Standard `deny (incoming)` |
 | Brute-Force-Schutz | Fail2ban 1.1.0, `banaction = ufw` |
@@ -105,14 +107,13 @@ Projekts und wird in Abschnitt 7 ausführlich erklärt.
 | SSH-Port | `2222/tcp` (Port 22 wird nach der Umstellung geschlossen) |
 | Referenz-VM | VirtualBox, Ubuntu Server 26.04.1 |
 
-**Hinweis zur Testumgebung:** Die Verifikation lief auf Ubuntu 26.04.1 LTS
-unter WSL2 mit aktiviertem systemd. Die verwendeten Komponenten (`sshd`,
-`ssh.socket`, `ufw`, `fail2ban`, `sysctl`, `aide`, `pam_google_authenticator`)
-sind dieselben wie auf einem VirtualBox- oder Bare-Metal-Server. Der einzige
-Unterschied ist die Virtualisierungsschicht; die Befehle und Prüfungen sind
-identisch. Eine Ausnahme ist `auditd`: Der WSL2-Kernel stellt keine
-Audit-Schnittstelle bereit, deshalb bleiben die Regeln hier installiert, aber
-inaktiv (siehe Abschnitt 8).
+**Hinweis zur Testumgebung:** SSH, UFW und Fail2ban wurden auf Ubuntu 26.04.1
+LTS unter WSL2 mit aktiviertem systemd geprüft; dort laufen dieselben Dienste
+wie auf einem Server. Die Erweiterung um auditd, AIDE und TOTP wurde zusätzlich
+auf einer **echten VirtualBox-VM mit eigenem Kernel** (`7.0.0-30-generic`)
+installiert und abgenommen — inklusive Neustart, ausgelöster Audit-Ereignisse
+und eines echten SSH-Logins mit Schlüssel und TOTP. Das vollständige Protokoll
+steht in [`docs/Verifikation-VM-2026-12-14.md`](docs/Verifikation-VM-2026-12-14.md).
 
 Der Screenshot `images/ufw-status-vorher.png` stammt aus der VirtualBox-VM
 und dokumentiert den Ausgangszustand: UFW aktiv, Standard `deny`, Freigabe
@@ -378,39 +379,56 @@ gesperrt — sonst würde sich der Server selbst aussperren.
 
 ### Audit, Dateiintegrität und Zwei-Faktor (14.12.2026)
 
-Die Erweiterung wurde in derselben WSL2-Umgebung ausgeführt. Zwei Punkte
-lassen sich hier prinzipiell nicht erzwingen: Der WSL2-Kernel bietet keine
-Audit-Schnittstelle, und es läuft kein echter SSH-Login über PAM. Beides wird
-unten als Grenze genannt statt als Erfolg verkauft.
+Die Erweiterung lief zuerst unter WSL2; dort fehlen jedoch die
+Audit-Schnittstelle des Kernels und ein echter PAM-SSH-Login. Deshalb wurde
+sie zusätzlich auf einer **echten VirtualBox-VM** (Ubuntu 26.04.1 LTS, Kernel
+`7.0.0-30-generic`) installiert und abgenommen. Das vollständige Protokoll mit
+allen Ausgaben steht in
+[`docs/Verifikation-VM-2026-12-14.md`](docs/Verifikation-VM-2026-12-14.md).
 
-`harden-logging.sh --reinit-aide` (echte Ausgabe, gekürzt):
+`harden-logging.sh -y --no-upgrade` auf der VM (echte Ausgabe, gekürzt):
 
 ```text
-[00:43:59] Pakete bereits installiert: auditd, audispd-plugins, aide, aide-common
-[00:43:59] Audit-Regeln installieren
-[00:43:59] unveraendert: /etc/audit/rules.d/99-hardening.rules
-[00:43:59] max_log_file = 50 (unveraendert)
-[00:43:59] WARNUNG: Der laufende Kernel bietet keine nutzbare Audit-Schnittstelle.
-[00:43:59] WARNUNG: Das ist typisch fuer WSL2. Regeln liegen bereit, auditd kann hier
-[00:43:59] WARNUNG: aber nicht starten. Auf einer echten VM/Server-Installation startet
-[00:43:59] WARNUNG: der Dienst mit denselben Dateien.
-[00:43:59] AIDE-Konfiguration installieren
-[00:43:59] unveraendert: /etc/aide/aide-lab.conf
-[00:43:59] AIDE-Konfiguration syntaktisch gueltig
-[00:43:59] AIDE-Baseline erzeugen (nur Systempfade, dauert wenige Sekunden)
-[00:44:05] Baseline erzeugt: /var/lib/aide/aide-lab.db
-[00:44:06] taegliche AIDE-Pruefung aktiv (dailyaidecheck.timer)
+[02:07:06] Audit-Regeln installieren
+[02:07:06] geschrieben: /etc/audit/rules.d/99-hardening.rules
+[02:07:10] auditd laeuft: 20/20 Regeln geladen, enabled=2
+[02:07:18] Baseline erzeugt: /var/lib/aide/aide-lab.db
+Exit-Code: 0
+```
+
+Nach einem sauberen Neustart:
+
+```text
+audit-rules.service: Result=success ExecMainStatus=0
+enabled 2
+Geladene -w/-a-Regeln: 20
+Datei-Direktiven:      24
+```
+
+Ausgelöste Ereignisse in `/var/log/audit/audit.log` (Auszug):
+
+```text
+identity               76
+privilege_escalation   1148
+sudoers                24
+ssh_keys               5
+delete                 2584
 ```
 
 AIDE-Baseline und Erkennung einer Änderung:
 
 ```text
-aide --check (unveraendert)                    -> rc=0
+aide --check (unveraendert)                    -> rc=0, 3286 Einträge
 touch /etc/aide-test
 aide --check                                   -> rc=1
-  Added entries: 1
   f++++++++++++++++++: /etc/aide-test
+2FA-Pakete nach der Baseline installiert
+aide --check                                   -> rc=5 (neu + geändert)
 ```
+
+`rc` ist eine Bitmaske (`1` neu, `4` geändert, `5` beides). Nach dem
+Ausschließen von `/boot/grub/grubenv` (Boot-Zustand, kein Sicherheitsbezug)
+meldet AIDE auch nach einem Neustart `rc=0`.
 
 TOTP mit `pamtester`:
 
@@ -421,15 +439,26 @@ Negativer Test: falscher Code muss abgelehnt werden
 falscher Code abgelehnt
 ```
 
-`verify-hardening.sh --only audit,aide,2fa`:
+Echter SSH-Login mit Schlüssel **und** TOTP (temporäre zweite
+`sshd`-Instanz mit eigener PAM-Datei; der Produktiv-`sshd` blieb unverändert):
 
 ```text
-Ergebnis: 9 OK, 2 WARN, 0 FAIL
+[positiv] publickey akzeptiert -> keyboard-interactive/TOTP AKZEPTIERT
+[negativ] publickey akzeptiert -> keyboard-interactive ABGELEHNT
+auth.log: Accepted google_authenticator for karim
+          Accepted keyboard-interactive/pam for karim
+          Failed keyboard-interactive/pam for karim   (falscher Code)
 ```
 
-Die beiden WARN sind beabsichtigt: auditd kann auf WSL2 nicht starten, und
-TOTP ist nicht in sshd eingebunden. Der vollständige Lauf ergab
-`31 OK, 2 WARN, 0 FAIL` (Exit-Code 0).
+`verify-hardening.sh --only audit,aide,2fa,kernel` auf der VM:
+
+```text
+Ergebnis: 15 OK, 1 WARN, 0 FAIL
+```
+
+Die eine WARN ist beabsichtigt: TOTP ist nicht dauerhaft in `sshd`
+eingebunden. Der frühere WSL2-Lauf ergab `31 OK, 2 WARN, 0 FAIL`; die zweite
+WARN war dort der fehlende Audit-Kernel.
 
 ### Testprotokoll
 
@@ -447,17 +476,24 @@ TOTP ist nicht in sshd eingebunden. Der vollständige Lauf ergab
 | T10 | Fail2ban-Jail `sshd` | aktiv, liest Journal | **bestanden** |
 | T11 | Ban-Action | Eintrag in Fail2ban **und** UFW | **bestanden** (`REJECT IN 203.0.113.9`) |
 | T12 | `verify-hardening.sh` | 0 FAIL | **bestanden** (22 OK, 0 WARN, 0 FAIL) |
-| T13 | Audit-Regeln installiert | 24 Direktiven, `-e 2` gesetzt | **bestanden** |
-| T14 | AIDE-Baseline unverändert | `rc=0` | **bestanden** |
-| T15 | AIDE erkennt neue Datei | `rc=1`, Eintrag `/etc/aide-test` | **bestanden** |
-| T16 | TOTP mit gültigem Code | akzeptiert | **bestanden** (`successfully authenticated`) |
-| T17 | TOTP mit falschem Code | abgelehnt | **bestanden** |
-| T18 | `verify --only audit,aide,2fa` | 0 FAIL | **bestanden** (9 OK, 2 WARN) |
-| T19 | Vollständiger Prüflauf | 0 FAIL | **bestanden** (31 OK, 2 WARN, 0 FAIL) |
+| T13 | Audit-Regeln geladen (VM) | 20/20, `enabled=2` | **bestanden** (`20/20`, Exit-Code 0) |
+| T14 | `audit-rules.service` nach Neustart (VM) | erfolgreich | **bestanden** (`Result=success`, `ExecMainStatus=0`) |
+| T15 | Audit-Ereignis `identity` (VM) | `chmod` auf `/etc/passwd` protokolliert | **bestanden** (76 Ereignisse) |
+| T16 | Audit-Ereignis `privilege_escalation` (VM) | `sudo`-Wechsel protokolliert | **bestanden** (1148 Ereignisse) |
+| T17 | AIDE-Baseline unverändert (VM) | `rc=0` | **bestanden** (3286 Einträge) |
+| T18 | AIDE erkennt neue Datei (VM) | `rc=1`, Eintrag `/etc/aide-test` | **bestanden** |
+| T19 | AIDE erkennt Paketänderung (VM) | `rc=5` (neu + geändert) | **bestanden** (3 neue Binaries) |
+| T20 | AIDE nach Neustart (VM) | `rc=0` | **bestanden** (nach Ausschluss von `grubenv`) |
+| T21 | TOTP gültig/falsch (VM) | akzeptiert / abgelehnt | **bestanden** (`pamtester`) |
+| T22 | SSH-Login Schlüssel + TOTP (VM) | akzeptiert | **bestanden** (`Accepted keyboard-interactive/pam`) |
+| T23 | SSH-Login mit falschem TOTP (VM) | abgelehnt | **bestanden** (`Failed keyboard-interactive/pam`) |
+| T24 | `verify --only audit,aide,2fa,kernel` (VM) | 0 FAIL | **bestanden** (15 OK, 1 WARN) |
+| T25 | `harden-system.sh` (VM) | Kernel-Parameter gesetzt | **bestanden** (5/5 OK) |
 
-Die Tests T13–T19 liefen am 14.12.2026 in WSL2. Die beiden WARN sind
-dokumentierte Grenzen der Umgebung, keine Fehler: Der WSL2-Kernel hat keine
-Audit-Schnittstelle, und TOTP ist bewusst nicht in `sshd` eingebunden.
+T1–T12 liefen am 13.–14.12.2026 in WSL2; T13–T25 am 14.12.2026 auf der
+VirtualBox-VM mit Kernel `7.0.0-30-generic`. Die eine WARN bei T24 ist
+beabsichtigt: TOTP ist nicht dauerhaft in `sshd` eingebunden, der echte Login
+wurde aber mit einer temporären zweiten Instanz nachgewiesen (T22/T23).
 
 **CI-Prüfung:** GitHub Actions prüft die Bash-Syntax und führt ShellCheck auf
 Fehlerstufe aus. Der erste Lauf war erfolgreich (Lauf 49111720546).
@@ -505,6 +541,28 @@ Fail2ban ignoriert die eigene Adresse (`ignoreself`). Ein Lockout-Test über
 Loopback ist deshalb nicht aussagekräftig. Für den Nachweis wurde eine
 reservierte Testadresse verwendet.
 
+### Fehler 6: Zeilenfortsetzung mit `\` in der Audit-Regeldatei
+
+`auditctl` liest die Regeldatei Zeile für Zeile und kennt **keine**
+Zeilenfortsetzung. Zwei umbrochene `-a`-Regeln führten auf der echten VM dazu,
+dass nur 9 von 20 Regeln geladen wurden und `audit-rules.service` mit
+`status=1/FAILURE` endete. Die Regeln stehen jetzt in je einer Zeile; das
+Skript zählt die geladenen Regeln und schlägt bei Abweichung fehl.
+
+### Fehler 7: Wettlauf direkt nach `systemctl restart auditd`
+
+Unmittelbar nach dem Neustart meldete die Prüfung `9 von 20` Regeln und
+`enabled=1`; drei Sekunden später `20/20` und `enabled=2`. `augenrules` lädt
+asynchron. Das Skript wartet deshalb bis zu 20 Sekunden und akzeptiert nur
+exakt die erwartete Anzahl mit `enabled=2`.
+
+### Fehler 8: AIDE-Alarm nach jedem Neustart
+
+`/boot/grub/grubenv` enthält nur das `recordfail`-Flag und ändert sich bei
+jedem Start. AIDE meldete dadurch `rc=4`, obwohl nichts manipuliert war. Die
+Datei ist jetzt ausgenommen; danach ist die Prüfung auch nach einem Neustart
+sauber (`rc=0`).
+
 ### Hinweis: `rp_filter` und asymmetrisches Routing
 
 `net.ipv4.conf.all.rp_filter = 1` ist strikt. Bei mehreren Netzwerken oder
@@ -534,13 +592,15 @@ Schlüssel noch Firewall noch Fail2ban.
 
 - Ein gestohlener privater Schlüssel wird nicht erkannt. Fail2ban hilft
   nicht, wenn die Anmeldung erfolgreich ist.
-- **TOTP ist vorbereitet und mit `pamtester` nachgewiesen, aber nicht in
-  `sshd` eingebunden.** Ein echter Zwei-Faktor-SSH-Login wurde hier nicht
-  getestet, weil in WSL2 kein sshd-Login über PAM läuft.
-- **auditd ist installiert und konfiguriert, läuft auf WSL2 aber nicht.** Der
-  Kernel bietet keine Audit-Schnittstelle (`auditctl -s` schlägt fehl). Die
-  Regeln sind auf einer echten VM/Server-Installation wiederverwendbar, dort
-  aber noch nicht abgenommen.
+- **TOTP ist eingerichtet und mit einem echten SSH-Login nachgewiesen, aber
+  nicht dauerhaft in `sshd` eingebunden.** Der Login mit Schlüssel **und** TOTP
+  lief über eine temporäre zweite `sshd`-Instanz (T22/T23); die dauerhafte
+  Einbindung bleibt bewusst ein manueller Schritt, damit niemand sich durch
+  eine ungetestete Änderung aussperrt.
+- **auditd läuft auf der echten VM** mit 20/20 Regeln und `enabled=2`, auch
+  nach einem Neustart; Ereignisse zu `identity`, `sudo` und Löschvorgängen
+  wurden ausgelöst und im Log nachgewiesen. Unter WSL2 bleibt auditd
+  erwartungsgemäß inaktiv, weil der Kernel keine Audit-Schnittstelle bietet.
 - **AIDE prüft nur ausgewählte Systempfade**, nicht das gesamte Dateisystem.
   Das ist bewusst schlank; große Datenverzeichnisse brauchen eigene Regeln.
 - `unattended-upgrades` installiert Updates, ersetzt aber keinen
@@ -551,17 +611,15 @@ Schlüssel noch Firewall noch Fail2ban.
 - AppArmor ist vorhanden, wird hier aber nicht konfiguriert.
 - Die Skripte sind für Ubuntu/Debian mit systemd und `sshd_config.d`
   geschrieben; auf RHEL/CentOS wären die Pfade andere.
-- Getestet wurde auf WSL2, nicht auf Hardware. Die VirtualBox-Referenz
-  zeigt den Ausgangszustand, nicht den vollständigen Testlauf.
+- SSH/UFW/Fail2ban wurden unter WSL2 geprüft, auditd/AIDE/TOTP zusätzlich auf
+  einer VirtualBox-VM. Ein Lauf auf Bare-Metal-Hardware steht noch aus.
 
 ---
 
 ## 9. Erweiterungsmöglichkeiten
 
-- **TOTP in `sshd` aktivieren** und mit einem echten Login in zweiter Sitzung
-  abnehmen (der vorbereitete PAM-Test ist dafür die Vorstufe)
-- **auditd auf einer VM in Betrieb nehmen** und die 24 Regeln mit einem
-  echten Ereignis prüfen (`ausearch -k identity`)
+- **TOTP dauerhaft in `sshd` aktivieren** und den dokumentierten manuellen
+  Schritt in einer zweiten Sitzung abnehmen (der VM-Nachweis ist die Vorstufe)
 - **AIDE-Berichte per Mail** oder in ein zentrales Log-System leiten
 - **CrowdSec** statt Fail2ban, mit Community-Sperrlisten
 - **Lynis** oder **OpenSCAP** für einen CIS-Benchmark-Vergleich
@@ -579,20 +637,27 @@ geführt, obwohl der Screenshot „aktiv“ aussah. Ein Screenshot beweist nur,
 was zum Zeitpunkt der Aufnahme sichtbar war — nicht, ob die Konfiguration
 einen Neustart übersteht.
 
-Zwei Fehler wurden erst durch echtes Testen sichtbar: das fehlende
-`journalmatch` für `sshd-session` und die Notwendigkeit, den neuen Port vor
-dem Schließen des alten nachzuweisen. Beide sind jetzt dokumentiert und
-durch Tests abgedeckt.
+Mehrere Fehler wurden erst durch echtes Testen sichtbar: das fehlende
+`journalmatch` für `sshd-session`, die Notwendigkeit, den neuen Port vor dem
+Schließen des alten nachzuweisen, und auf der VM die Zeilenfortsetzung in der
+Audit-Regeldatei, der Wettlauf beim Regelladen und der `grubenv`-Fehlalarm.
+Alle sind dokumentiert und durch Tests abgedeckt.
 
-Offen bleibt bewusst: die Einbindung von TOTP in einen echten SSH-Login, der
-Betrieb von auditd auf einer VM, zentrale Logs und ein Neustartplan. Diese
-Punkte sind in Abschnitt 8 als Grenzen benannt, statt sie zu verschweigen.
+Der Wechsel von WSL2 auf eine echte VM hat drei weitere Fehler sichtbar
+gemacht, die vorher unsichtbar geblieben wären: die von `auditctl` nicht
+unterstützte Zeilenfortsetzung in der Regeldatei, den Wettlauf zwischen
+Dienststart und Regelprüfung und den AIDE-Fehlalarm durch `grubenv`. Alle drei
+sind behoben und durch Tests abgedeckt.
+
+Offen bleiben bewusst: die dauerhafte Einbindung von TOTP in den
+Produktiv-`sshd`, zentrale Logs und ein Neustartplan. Diese Punkte sind in
+Abschnitt 8 als Grenzen benannt, statt sie zu verschweigen.
 
 Neu dazugekommen ist die Erfahrung, dass „installiert“ nicht „wirksam“ heißt:
 `auditd` und `pam_google_authenticator` waren schnell installiert, aber erst
-die Prüfung zeigte, was die Umgebung tatsächlich hergibt. Genau diese
-Unterscheidung ist der Unterschied zwischen einer Konfiguration und einem
-Nachweis.
+die Prüfung auf einem echten Kernel zeigte, dass nur 9 von 20 Regeln geladen
+waren — obwohl der Dienst „active“ meldete. Genau diese Unterscheidung ist der
+Unterschied zwischen einer Konfiguration und einem Nachweis.
 
 ---
 
@@ -616,7 +681,8 @@ Nachweis.
 │   ├── audit/99-hardening.rules
 │   └── aide/aide-lab.conf
 ├── docs/
-│   └── Projektdokumentation.md
+│   ├── Projektdokumentation.md
+│   └── Verifikation-VM-2026-12-14.md   # echter VM-Lauf (auditd, AIDE, TOTP)
 └── images/
     ├── ufw-status-vorher.png              # Ausgangszustand (VirtualBox)
     ├── sshd-effektive-konfiguration.png

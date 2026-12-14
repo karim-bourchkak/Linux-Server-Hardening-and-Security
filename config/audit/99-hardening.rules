@@ -7,6 +7,11 @@
 #
 # -e 2 macht die Regeln bis zum naechsten Neustart unveraenderlich. Fuer
 # weitere Anpassungen im laufenden Betrieb muss der Rechner neu starten.
+#
+# WICHTIG: auditctl wertet die Datei Zeile fuer Zeile aus und unterstuetzt
+# KEINE Zeilenfortsetzung mit "\". Jede Regel muss deshalb in genau einer
+# Zeile stehen - sonst bricht audit-rules.service mit
+# "parameter passed without an option given" ab.
 
 -D
 -b 8192
@@ -25,8 +30,7 @@
 -w /etc/sudoers -p wa -k sudoers
 -w /etc/sudoers.d/ -p wa -k sudoers
 -w /usr/bin/sudo -p x -k sudo
--a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid \
-  -F auid>=1000 -F auid!=4294967295 -k privilege_escalation
+-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid -F auid>=1000 -F auid!=4294967295 -k privilege_escalation
 
 # SSH-Konfiguration und Schluessel
 -w /etc/ssh/sshd_config -p wa -k sshd
@@ -46,8 +50,7 @@
 -a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
 
 # Loeschen und Umbenennen durch normale Benutzer
--a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 \
-  -F auid>=1000 -F auid!=4294967295 -k delete
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 -F auid>=1000 -F auid!=4294967295 -k delete
 
 # Regeln bis zum Neustart unveraenderlich machen
 -e 2
