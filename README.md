@@ -4,14 +4,15 @@
 
 Wiederholbare Härtung eines Ubuntu-Servers: SSH nur noch per Schlüssel auf
 Port 2222, UFW als Standard-Deny-Firewall, Fail2ban als zweite Schicht,
-Kernel-Parameter und automatische Sicherheitsupdates — mit Syntaxprüfung,
-Rollback-Timer und einem Prüfskript, das den Zielzustand nachweisbar macht.
+Kernel-Parameter, automatische Sicherheitsupdates, auditd, AIDE und
+TOTP-Zwei-Faktor — mit Syntaxprüfung, Rollback-Timer und einem Prüfskript,
+das den Zielzustand nachweisbar macht.
 
 | | |
 |---|---|
 | **Autor** | Abdelkarim Bourchkak |
-| **Umgebung** | Ubuntu 26.04.1 LTS, systemd, OpenSSH 10.2p1, UFW, Fail2ban 1.1.0 |
-| **Themen** | SSH-Härtung, UFW, Fail2ban, sysctl, Debian/Ubuntu, Bash |
+| **Umgebung** | Ubuntu 26.04.1 LTS, systemd, OpenSSH 10.2p1, UFW, Fail2ban 1.1.0, auditd 4.1.2, AIDE 0.19.2, google-authenticator 1.11 |
+| **Themen** | SSH-Härtung, UFW, Fail2ban, sysctl, auditd, AIDE, TOTP, Debian/Ubuntu, Bash |
 | **Bezug** | Fachinformatiker für Systemintegration |
 | **CI** | GitHub Actions: Bash-Syntax und ShellCheck (Fehlerstufe) |
 
@@ -57,6 +58,9 @@ reproduzieren lässt.
 | A5 | Kernel-Parameter und automatische Sicherheitsupdates setzen |
 | A6 | Jede Änderung vor dem Neustart syntaktisch prüfen |
 | A7 | Aussperrung verhindern: Rollback-Timer und Prüfskript |
+| A8 | Sicherheitsrelevante Ereignisse mit auditd protokollieren |
+| A9 | Änderungen an Systemdateien mit AIDE erkennen |
+| A10 | Zwei-Faktor-Authentifizierung per TOTP vorbereiten und testen |
 
 **Ausgangslage des Repositories:** Die erste Version bestand aus einem
 kurzen `setup-security.sh`, einer siebenzeiligen `sshd_config` und einem
@@ -81,6 +85,10 @@ Projekts und wird in Abschnitt 7 ausführlich erklärt.
 - Ein Prüfskript schreiben, das einen **Exit-Code** liefert und damit
   automatisierbar ist
 - Sicherheitsänderungen **umkehrbar** gestalten (Backup, Timer, Rollback)
+- Mit **auditd** Ereignisse regelbasiert protokollieren und mit **AIDE** eine
+  Datei-Baseline gegen nachträgliche Änderungen aufbauen
+- **TOTP** über PAM anbinden und den Unterschied zwischen „Modul installiert“
+  und „wirklich erzwungen“ erkennen
 
 ---
 
@@ -99,9 +107,12 @@ Projekts und wird in Abschnitt 7 ausführlich erklärt.
 
 **Hinweis zur Testumgebung:** Die Verifikation lief auf Ubuntu 26.04.1 LTS
 unter WSL2 mit aktiviertem systemd. Die verwendeten Komponenten (`sshd`,
-`ssh.socket`, `ufw`, `fail2ban`, `sysctl`) sind dieselben wie auf einem
-VirtualBox- oder Bare-Metal-Server. Der einzige Unterschied ist die
-Virtualisierungsschicht; die Befehle und Prüfungen sind identisch.
+`ssh.socket`, `ufw`, `fail2ban`, `sysctl`, `aide`, `pam_google_authenticator`)
+sind dieselben wie auf einem VirtualBox- oder Bare-Metal-Server. Der einzige
+Unterschied ist die Virtualisierungsschicht; die Befehle und Prüfungen sind
+identisch. Eine Ausnahme ist `auditd`: Der WSL2-Kernel stellt keine
+Audit-Schnittstelle bereit, deshalb bleiben die Regeln hier installiert, aber
+inaktiv (siehe Abschnitt 8).
 
 Der Screenshot `images/ufw-status-vorher.png` stammt aus der VirtualBox-VM
 und dokumentiert den Ausgangszustand: UFW aktiv, Standard `deny`, Freigabe
@@ -207,7 +218,9 @@ nachgewiesen (12 echte Journalzeilen, 0 Treffer) und durch ein eigenes
 | 4 | `scripts/harden-ssh.sh --finalize` | Port 22 schließen, Timer stoppen |
 | 5 | `scripts/harden-firewall.sh` | UFW-Regeln und Fail2ban |
 | 6 | `scripts/harden-system.sh` | Updates, sysctl, Zeitsynchronisation |
-| 7 | `scripts/verify-hardening.sh` | Prüfbericht mit Exit-Code |
+| 7 | `scripts/harden-logging.sh` | auditd-Regeln und AIDE-Baseline |
+| 8 | `scripts/setup-2fa.sh` | TOTP-Geheimnis und PAM-Test mit `pamtester` |
+| 9 | `scripts/verify-hardening.sh` | Prüfbericht mit Exit-Code |
 
 ### Schritt 1–2: SSH härten
 
@@ -274,15 +287,50 @@ Zeitsynchronisation. Der Reverse-Path-Filter ist bewusst kommentiert: Auf
 Servern mit asymmetrischem Routing kann `rp_filter = 1` Pakete verwerfen.
 Im Lab mit einem Pfad ist die Einstellung unkritisch.
 
-### Schritt 7: Prüfen
+### Schritt 7: Audit und Dateiintegrität
+
+```bash
+sudo ./scripts/harden-logging.sh
+```
+
+Das Skript installiert `auditd` und `aide`, schreibt 24 Audit-Direktiven nach
+`/etc/audit/rules.d/99-hardening.rules` und erzeugt eine AIDE-Baseline über
+`/etc`, `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, die systemd-Unit-Dateien,
+`/boot` und `/root`. Beide Schritte sind idempotent: unveränderte Dateien
+werden nicht neu geschrieben, die Baseline bleibt erhalten.
+
+Die Regeln beobachten unter anderem Identitätsdateien (`/etc/passwd`,
+`/etc/shadow`), `sudo`, die SSH-Konfiguration, Zeitänderungen, das Laden von
+Kernelmodulen und Löschvorgänge normaler Benutzer. `-e 2` macht sie bis zum
+nächsten Neustart unveränderlich.
+
+### Schritt 8: Zwei-Faktor (TOTP)
+
+```bash
+sudo ./scripts/setup-2fa.sh --user karim
+```
+
+Erzeugt ein TOTP-Geheimnis unter `~/.google_authenticator` (Modus 0400), zeigt
+einmalig den `otpauth://`-Link für die Authenticator-App und legt den lokalen
+PAM-Testdienst `/etc/pam.d/ga-test` an. Danach wird mit `pamtester` geprüft,
+dass ein gültiger Code akzeptiert und ein falscher abgelehnt wird.
+
+**Bewusst nicht automatisch:** die Einbindung in `/etc/pam.d/sshd`. Ein
+falscher PAM-Stack sperrt den Fernzugriff aus. Der nötige Schnipsel wird am
+Ende des Skripts ausgegeben und muss in einer zweiten Sitzung getestet
+werden.
+
+### Schritt 9: Prüfen
 
 ```bash
 sudo ./scripts/verify-hardening.sh
 ```
 
 Das Skript ändert nichts. Es prüft SSH-Konfiguration, Dienste, offene Ports,
-UFW, Fail2ban, Updates, Zeit und Kernel-Parameter und endet mit Exit-Code 1,
-sobald ein `[FAIL]` auftritt — damit ist es für CI oder Cron geeignet.
+UFW, Fail2ban, Updates, Zeit, Kernel-Parameter, auditd, AIDE und TOTP und
+endet mit Exit-Code 1, sobald ein `[FAIL]` auftritt — damit ist es für CI oder
+Cron geeignet. Mit `--only audit,aide,2fa` lassen sich nur die neuen
+Abschnitte prüfen, etwa in einer Umgebung ohne SSH-Dienst.
 
 ---
 
@@ -328,6 +376,61 @@ gesperrt — sonst würde sich der Server selbst aussperren.
 </tr>
 </table>
 
+### Audit, Dateiintegrität und Zwei-Faktor (14.12.2026)
+
+Die Erweiterung wurde in derselben WSL2-Umgebung ausgeführt. Zwei Punkte
+lassen sich hier prinzipiell nicht erzwingen: Der WSL2-Kernel bietet keine
+Audit-Schnittstelle, und es läuft kein echter SSH-Login über PAM. Beides wird
+unten als Grenze genannt statt als Erfolg verkauft.
+
+`harden-logging.sh --reinit-aide` (echte Ausgabe, gekürzt):
+
+```text
+[00:43:59] Pakete bereits installiert: auditd, audispd-plugins, aide, aide-common
+[00:43:59] Audit-Regeln installieren
+[00:43:59] unveraendert: /etc/audit/rules.d/99-hardening.rules
+[00:43:59] max_log_file = 50 (unveraendert)
+[00:43:59] WARNUNG: Der laufende Kernel bietet keine nutzbare Audit-Schnittstelle.
+[00:43:59] WARNUNG: Das ist typisch fuer WSL2. Regeln liegen bereit, auditd kann hier
+[00:43:59] WARNUNG: aber nicht starten. Auf einer echten VM/Server-Installation startet
+[00:43:59] WARNUNG: der Dienst mit denselben Dateien.
+[00:43:59] AIDE-Konfiguration installieren
+[00:43:59] unveraendert: /etc/aide/aide-lab.conf
+[00:43:59] AIDE-Konfiguration syntaktisch gueltig
+[00:43:59] AIDE-Baseline erzeugen (nur Systempfade, dauert wenige Sekunden)
+[00:44:05] Baseline erzeugt: /var/lib/aide/aide-lab.db
+[00:44:06] taegliche AIDE-Pruefung aktiv (dailyaidecheck.timer)
+```
+
+AIDE-Baseline und Erkennung einer Änderung:
+
+```text
+aide --check (unveraendert)                    -> rc=0
+touch /etc/aide-test
+aide --check                                   -> rc=1
+  Added entries: 1
+  f++++++++++++++++++: /etc/aide-test
+```
+
+TOTP mit `pamtester`:
+
+```text
+Positiver Test: gueltiger Code wird erwartet
+pamtester: successfully authenticated
+Negativer Test: falscher Code muss abgelehnt werden
+falscher Code abgelehnt
+```
+
+`verify-hardening.sh --only audit,aide,2fa`:
+
+```text
+Ergebnis: 9 OK, 2 WARN, 0 FAIL
+```
+
+Die beiden WARN sind beabsichtigt: auditd kann auf WSL2 nicht starten, und
+TOTP ist nicht in sshd eingebunden. Der vollständige Lauf ergab
+`31 OK, 2 WARN, 0 FAIL` (Exit-Code 0).
+
 ### Testprotokoll
 
 | Nr. | Test | Erwartung | Ergebnis |
@@ -344,6 +447,17 @@ gesperrt — sonst würde sich der Server selbst aussperren.
 | T10 | Fail2ban-Jail `sshd` | aktiv, liest Journal | **bestanden** |
 | T11 | Ban-Action | Eintrag in Fail2ban **und** UFW | **bestanden** (`REJECT IN 203.0.113.9`) |
 | T12 | `verify-hardening.sh` | 0 FAIL | **bestanden** (22 OK, 0 WARN, 0 FAIL) |
+| T13 | Audit-Regeln installiert | 24 Direktiven, `-e 2` gesetzt | **bestanden** |
+| T14 | AIDE-Baseline unverändert | `rc=0` | **bestanden** |
+| T15 | AIDE erkennt neue Datei | `rc=1`, Eintrag `/etc/aide-test` | **bestanden** |
+| T16 | TOTP mit gültigem Code | akzeptiert | **bestanden** (`successfully authenticated`) |
+| T17 | TOTP mit falschem Code | abgelehnt | **bestanden** |
+| T18 | `verify --only audit,aide,2fa` | 0 FAIL | **bestanden** (9 OK, 2 WARN) |
+| T19 | Vollständiger Prüflauf | 0 FAIL | **bestanden** (31 OK, 2 WARN, 0 FAIL) |
+
+Die Tests T13–T19 liefen am 14.12.2026 in WSL2. Die beiden WARN sind
+dokumentierte Grenzen der Umgebung, keine Fehler: Der WSL2-Kernel hat keine
+Audit-Schnittstelle, und TOTP ist bewusst nicht in `sshd` eingebunden.
 
 **CI-Prüfung:** GitHub Actions prüft die Bash-Syntax und führt ShellCheck auf
 Fehlerstufe aus. Der erste Lauf war erfolgreich (Lauf 49111720546).
@@ -420,11 +534,20 @@ Schlüssel noch Firewall noch Fail2ban.
 
 - Ein gestohlener privater Schlüssel wird nicht erkannt. Fail2ban hilft
   nicht, wenn die Anmeldung erfolgreich ist.
-- Es gibt keine Zwei-Faktor-Authentifizierung.
+- **TOTP ist vorbereitet und mit `pamtester` nachgewiesen, aber nicht in
+  `sshd` eingebunden.** Ein echter Zwei-Faktor-SSH-Login wurde hier nicht
+  getestet, weil in WSL2 kein sshd-Login über PAM läuft.
+- **auditd ist installiert und konfiguriert, läuft auf WSL2 aber nicht.** Der
+  Kernel bietet keine Audit-Schnittstelle (`auditctl -s` schlägt fehl). Die
+  Regeln sind auf einer echten VM/Server-Installation wiederverwendbar, dort
+  aber noch nicht abgenommen.
+- **AIDE prüft nur ausgewählte Systempfade**, nicht das gesamte Dateisystem.
+  Das ist bewusst schlank; große Datenverzeichnisse brauchen eigene Regeln.
 - `unattended-upgrades` installiert Updates, ersetzt aber keinen
-  Neustartplan für Kernel-Updates.
-- Es gibt keine Datei-Integritätsprüfung (AIDE) und kein zentrales
-  Log-Management.
+  Neustartplan für Kernel-Updates. Nach Updates muss die AIDE-Baseline
+  bewusst neu erzeugt werden.
+- Es gibt kein zentrales Log-Management; Audit- und AIDE-Berichte bleiben
+  lokal (bzw. im Journal).
 - AppArmor ist vorhanden, wird hier aber nicht konfiguriert.
 - Die Skripte sind für Ubuntu/Debian mit systemd und `sshd_config.d`
   geschrieben; auf RHEL/CentOS wären die Pfade andere.
@@ -435,13 +558,14 @@ Schlüssel noch Firewall noch Fail2ban.
 
 ## 9. Erweiterungsmöglichkeiten
 
-- **Zwei-Faktor-Authentifizierung** für SSH (`pam_google_authenticator`)
+- **TOTP in `sshd` aktivieren** und mit einem echten Login in zweiter Sitzung
+  abnehmen (der vorbereitete PAM-Test ist dafür die Vorstufe)
+- **auditd auf einer VM in Betrieb nehmen** und die 24 Regeln mit einem
+  echten Ereignis prüfen (`ausearch -k identity`)
+- **AIDE-Berichte per Mail** oder in ein zentrales Log-System leiten
 - **CrowdSec** statt Fail2ban, mit Community-Sperrlisten
-- **auditd** für sicherheitsrelevante Systemereignisse
-- **AIDE** für Datei-Integrität
 - **Lynis** oder **OpenSCAP** für einen CIS-Benchmark-Vergleich
 - **Ansible**-Rolle statt Bash, um mehrere Server gleichzeitig zu härten
-- Zentrale Logs über `rsyslog` oder den systemd-Journal-Upload
 - Automatischer Neustart in ein Wartungsfenster nach Kernel-Updates
 
 ---
@@ -460,9 +584,15 @@ Zwei Fehler wurden erst durch echtes Testen sichtbar: das fehlende
 dem Schließen des alten nachzuweisen. Beide sind jetzt dokumentiert und
 durch Tests abgedeckt.
 
-Offen bleibt bewusst: Zwei-Faktor-Authentifizierung, zentrale Logs und
-Datei-Integrität. Diese Punkte sind in Abschnitt 8 als Grenzen benannt,
-statt sie zu verschweigen.
+Offen bleibt bewusst: die Einbindung von TOTP in einen echten SSH-Login, der
+Betrieb von auditd auf einer VM, zentrale Logs und ein Neustartplan. Diese
+Punkte sind in Abschnitt 8 als Grenzen benannt, statt sie zu verschweigen.
+
+Neu dazugekommen ist die Erfahrung, dass „installiert“ nicht „wirksam“ heißt:
+`auditd` und `pam_google_authenticator` waren schnell installiert, aber erst
+die Prüfung zeigte, was die Umgebung tatsächlich hergibt. Genau diese
+Unterscheidung ist der Unterschied zwischen einer Konfiguration und einem
+Nachweis.
 
 ---
 
@@ -477,10 +607,14 @@ statt sie zu verschweigen.
 │   ├── harden-ssh.sh          # SSH-Drop-in, Prüfung, Rollback-Timer
 │   ├── harden-firewall.sh     # UFW + Fail2ban
 │   ├── harden-system.sh       # Updates, sysctl, Zeitsync
+│   ├── harden-logging.sh      # auditd-Regeln + AIDE-Baseline
+│   ├── setup-2fa.sh           # TOTP-Geheimnis, PAM-Test mit pamtester
 │   └── verify-hardening.sh    # Read-only-Prüfbericht mit Exit-Code
 ├── config/
 │   ├── sshd/99-hardening.conf # Referenz: Zielzustand der SSH-Konfiguration
-│   └── fail2ban/99-ssh-hardening.local
+│   ├── fail2ban/99-ssh-hardening.local
+│   ├── audit/99-hardening.rules
+│   └── aide/aide-lab.conf
 ├── docs/
 │   └── Projektdokumentation.md
 └── images/
@@ -493,8 +627,9 @@ statt sie zu verschweigen.
     └── verify-firewall-system.png
 ```
 
-Alle Skripte sind eigenständig und benötigen keine externen Bibliotheken.
-`--dry-run` zeigt die geplanten Änderungen, ohne etwas zu schreiben.
+Alle Skripte sind eigenständig, installieren ihre Paketabhängigkeiten selbst
+über `apt` und benötigen keine externen Bibliotheken. `--dry-run` zeigt die
+geplanten Änderungen, ohne etwas zu schreiben.
 
 ---
 
@@ -504,6 +639,9 @@ Alle Skripte sind eigenständig und benötigen keine externen Bibliotheken.
 - Ubuntu Server Guide: OpenSSH und UFW
 - `ufw(8)`, `sysctl.d(5)`, `systemd.exec(5)`
 - Fail2ban-Dokumentation: `jail.conf(5)`, `filter.d/sshd.conf`
+- auditd: `auditctl(8)`, `audit.rules(7)`, `auditd.conf(5)`
+- AIDE: `aide(1)`, `aide.conf(5)`
+- PAM: `pam_google_authenticator(8)`, `pamtester(1)`, RFC 6238
 - BSI IT-Grundschutz: CON.1 (Kryptokonzepte), CON.8 (Software-Entwicklung),
   OPS.1.1.4 (Schutz vor schädlichen Code), DER.1 (Detektion)
 - CIS Benchmark für Ubuntu Linux

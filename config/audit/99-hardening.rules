@@ -1,0 +1,53 @@
+# Audit-Regeln fuer das Linux-Hardening-Labor
+# Installiert von scripts/harden-logging.sh nach /etc/audit/rules.d/99-hardening.rules
+#
+# Die Regeln decken die wichtigsten Angriffsflaechen ab: Identitaetsdateien,
+# Rechteausweitung, SSH-Konfiguration, Zeitaenderungen, Kernelmodule und
+# Loeschvorgaenge durch normale Benutzer.
+#
+# -e 2 macht die Regeln bis zum naechsten Neustart unveraenderlich. Fuer
+# weitere Anpassungen im laufenden Betrieb muss der Rechner neu starten.
+
+-D
+-b 8192
+--backlog_wait_time 60000
+-f 1
+
+# Identitaets- und Authentifizierungsdaten
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/security/opasswd -p wa -k identity
+-w /etc/nsswitch.conf -p wa -k identity
+
+# Rechteausweitung und sudo
+-w /etc/sudoers -p wa -k sudoers
+-w /etc/sudoers.d/ -p wa -k sudoers
+-w /usr/bin/sudo -p x -k sudo
+-a always,exit -F arch=b64 -S setuid,setgid,setreuid,setregid \
+  -F auid>=1000 -F auid!=4294967295 -k privilege_escalation
+
+# SSH-Konfiguration und Schluessel
+-w /etc/ssh/sshd_config -p wa -k sshd
+-w /etc/ssh/sshd_config.d/ -p wa -k sshd
+-w /root/.ssh/ -p wa -k ssh_keys
+
+# Audit-Konfiguration selbst
+-w /etc/audit/ -p wa -k auditconfig
+-w /etc/libaudit.conf -p wa -k auditconfig
+
+# Zeitaenderungen (erschweren Log-Manipulation)
+-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time-change
+-a always,exit -F arch=b64 -S sethostname,setdomainname -k system-locale
+-w /etc/localtime -p wa -k time-change
+
+# Laden und Entfernen von Kernelmodulen
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+
+# Loeschen und Umbenennen durch normale Benutzer
+-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat,renameat2 \
+  -F auid>=1000 -F auid!=4294967295 -k delete
+
+# Regeln bis zum Neustart unveraenderlich machen
+-e 2
