@@ -1,0 +1,127 @@
+---
+- name: Pakete fuer Auditierung und Dateiintegritaet installieren
+  ansible.builtin.apt:
+    name: "{{ hardening_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Kernel-Parameter als sysctl-Datei schreiben
+  ansible.builtin.template:
+    src: sysctl-hardening.conf.j2
+    dest: "{{ sysctl_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: sysctl neu laden
+
+- name: Aktuelle Kernel-Parameter lesen
+  ansible.builtin.shell: |
+    set -eu
+    {% for key, value in sysctl_settings.items() %}
+    printf '%s=%s\n' '{{ key }}' "$(sysctl -n {{ key }})"
+    {% endfor %}
+  register: sysctl_current
+  changed_when: false
+
+# Die Datei wirkt erst beim naechsten `sysctl --system` oder Neustart. Ein
+# `sysctl -w` zur Laufzeit wuerde sonst unbemerkt weiterleben, obwohl die
+# Datei den richtigen Wert enthaelt. Deshalb wird hier auch der Laufzeitzustand
+# angeglichen - und nur dann als "changed" gemeldet.
+- name: Abweichende Kernel-Parameter sofort setzen
+  ansible.builtin.command:
+    cmd: sysctl -w {{ item.key }}={{ item.value }}
+  loop: "{{ sysctl_settings | dict2items }}"
+  when: (item.key ~ '=' ~ item.value) not in sysctl_current.stdout_lines
+  changed_when: true
+
+- name: cloud-init-Drop-in mit PasswordAuthentication yes deaktivieren
+  ansible.builtin.command:
+    cmd: mv {{ cloudinit_dropin }} {{ cloudinit_dropin }}.disabled
+    removes: "{{ cloudinit_dropin }}"
+  notify: sshd-Konfiguration pruefen und neu laden
+
+- name: cloud-init anweisen, kein Passwort-Login zu setzen
+  ansible.builtin.copy:
+    dest: "{{ cloudinit_cfg }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Verwaltet von Ansible (Rolle linux_hardening).
+      # Verhindert, dass cloud-init beim naechsten Start wieder
+      # PasswordAuthentication yes in 50-cloud-init.conf schreibt.
+      ssh_pwauth: false
+  notify: sshd-Konfiguration pruefen und neu laden
+
+- name: SSH-Drop-in schreiben
+  ansible.builtin.template:
+    src: sshd-hardening.conf.j2
+    dest: "{{ sshd_dropin }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: sshd-Konfiguration pruefen und neu laden
+
+- name: Audit-Regeln installieren
+  ansible.builtin.copy:
+    src: "{{ audit_rules_src }}"
+    dest: "{{ audit_rules_dst }}"
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Audit-Regeln laden und pruefen
+
+- name: AIDE-Konfiguration installieren
+  ansible.builtin.copy:
+    src: "{{ aide_conf_src }}"
+    dest: "{{ aide_conf_dst }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: AIDE-Konfiguration syntaktisch pruefen
+  ansible.builtin.command:
+    cmd: aide --config {{ aide_conf_dst }} --config-check
+  changed_when: false
+
+- name: auditd aktivieren und starten
+  ansible.builtin.service:
+    name: auditd
+    state: started
+    enabled: true
+
+- name: Taegliche AIDE-Pruefung aktivieren
+  ansible.builtin.service:
+    name: dailyaidecheck.timer
+    state: started
+    enabled: true
+
+- name: Effektive SSH-Konfiguration lesen
+  ansible.builtin.command:
+    cmd: /usr/sbin/sshd -T
+  register: sshd_effective
+  changed_when: false
+
+- name: SSH-Haertung ist wirksam
+  ansible.builtin.assert:
+    that:
+      - "'passwordauthentication no' in sshd_effective.stdout_lines"
+      - "'permitrootlogin no' in sshd_effective.stdout_lines"
+      - "('port ' ~ sshd_port) in sshd_effective.stdout_lines"
+    fail_msg: >-
+      sshd -T zeigt nicht den erwarteten Zustand. Vor dem naechsten Login
+      pruefen: sshd -T | grep -E 'port|passwordauthentication|permitrootlogin'
+    success_msg: "SSH: Port {{ sshd_port }}, kein Passwort-Login, kein Root-Login."
+
+- name: Geladene Audit-Regeln pruefen
+  ansible.builtin.shell: |
+    set -eu
+    enabled="$(auditctl -s | awk '/^enabled/ {print $2}')"
+    loaded="$(auditctl -l | grep -cE '^-(w|a) ' || true)"
+    if [ "$loaded" -ne "{{ audit_expected_rules }}" ] || [ "$enabled" != "2" ]; then
+      echo "FEHLER: $loaded/{{ audit_expected_rules }} Regeln, enabled=$enabled"
+      exit 1
+    fi
+    echo "OK: $loaded/{{ audit_expected_rules }} Regeln, enabled=$enabled"
+  changed_when: false

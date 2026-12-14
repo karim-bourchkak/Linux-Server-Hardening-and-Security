@@ -70,6 +70,7 @@ TOTP wurde akzeptiert beziehungsweise mit falschem Code abgelehnt. Protokoll:
 - System-Baseline (Updates, sysctl, Zeitsynchronisation)
 - Audit-Regeln für auditd und AIDE-Baseline
 - TOTP-Einrichtung mit lokalem PAM-Nachweis und echtem SSH-Test
+- Ansible-Rolle für den idempotenten Basisteil (VM-Nachweis)
 - Prüfskript mit Exit-Code
 - Dokumentation und Testprotokoll
 
@@ -78,7 +79,7 @@ TOTP wurde akzeptiert beziehungsweise mit falschem Code abgelehnt. Protokoll:
 - Dauerhafte Einbindung von TOTP in den Produktiv-`sshd` (bewusst manuell)
 - Zentrales Log-Management
 - Härtung von Webservern oder Datenbanken
-- Mehrserver-Rollout über Ansible
+- Vollautomatischer Mehrserver-Rollout inklusive UFW/Fail2ban (die Rolle deckt den Basisteil ab; die Firewall bleibt bewusst beim Skript mit Portprüfung/Rollback)
 
 ## 5. Netzplan
 
@@ -276,12 +277,16 @@ Ausgabe des Skripts und im README.
 | T23 | SSH-Login falscher TOTP (VM) | abgelehnt | bestanden (`Failed keyboard-interactive/pam`) |
 | T24 | `verify --only audit,aide,2fa,kernel` (VM) | 0 FAIL | bestanden (15 OK, 1 WARN) |
 | T25 | `harden-system.sh` (VM) | sysctl gesetzt | bestanden (5/5 OK) |
+| T26 | Ansible-Rolle (VM) | Idempotenz + Drift-Reparatur | bestanden (changed=6 → 0; Drift changed=5 → 0; nach Reboot 0) |
+| T27 | TCP-Portscan (Host → VM) | nur erwarteter SSH-Port offen | bestanden (`2222/tcp` open, SSH-Banner; 21/22/23/80/443 closed/filtered) |
 
-T1–T12 liefen am 13.–14.12.2026 in WSL2. T13–T25 liefen am 14.12.2026 auf der
+T1–T12 liefen am 13.–14.12.2026 in WSL2. T13–T27 liefen am 14.12.2026 auf der
 VirtualBox-VM mit Kernel `7.0.0-30-generic`; das vollständige Protokoll steht
 in [`Verifikation-VM-2026-12-14.md`](Verifikation-VM-2026-12-14.md). Die eine
 WARN bei T24 ist beabsichtigt: TOTP ist nicht dauerhaft in `sshd` eingebunden,
 der echte Login wurde aber über eine temporäre zweite Instanz nachgewiesen.
+Der Portscan ist als Rohdatei unter `evidence/portscan-2222-2026-12-14.txt`
+abgelegt.
 
 Die Bilder in `images/` zeigen die zugehörigen Konsolenausgaben der
 SSH-/Firewall-Tests.

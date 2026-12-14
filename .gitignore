@@ -11,6 +11,10 @@ desktop.ini
 .idea/
 *.swp
 
+# Ansible
+ansible/*.retry
+ansible/.ansible/
+
 # Lokale Kopien von Konfigurationen mit echten Zugangsdaten
 *.local.bak
 id_rsa

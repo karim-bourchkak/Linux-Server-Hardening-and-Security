@@ -1,0 +1,6 @@
+---
+- name: Linux-Server-Baseline haerten
+  hosts: lab
+  become: true
+  roles:
+    - linux_hardening

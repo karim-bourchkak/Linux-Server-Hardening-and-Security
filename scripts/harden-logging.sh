@@ -211,6 +211,8 @@ configure_aide() {
         return 0
     fi
 
+    [[ -s "$AIDE_SRC" ]] || die "AIDE-Konfiguration ist leer oder fehlt: ${AIDE_SRC}"
+
     install -d -m 0755 /etc/aide
     if [[ -f "$AIDE_CONF" ]] && cmp -s "$AIDE_SRC" "$AIDE_CONF"; then
         chown root:root "$AIDE_CONF"
@@ -218,6 +220,10 @@ configure_aide() {
         log "unveraendert: ${AIDE_CONF}"
     else
         install -m 0644 -o root -g root "$AIDE_SRC" "$AIDE_CONF"
+        sync
+        if [[ ! -s "$AIDE_CONF" ]] || ! cmp -s "$AIDE_SRC" "$AIDE_CONF"; then
+            die "AIDE-Konfiguration wurde nicht korrekt nach ${AIDE_CONF} geschrieben."
+        fi
         log "geschrieben: ${AIDE_CONF}"
     fi
 

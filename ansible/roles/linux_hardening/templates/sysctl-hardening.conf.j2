@@ -1,0 +1,5 @@
+# Verwaltet von Ansible (Rolle linux_hardening).
+# Aenderungen hier werden beim naechsten Lauf ueberschrieben.
+{% for key, value in sysctl_settings.items() %}
+{{ key }} = {{ value }}
+{% endfor %}

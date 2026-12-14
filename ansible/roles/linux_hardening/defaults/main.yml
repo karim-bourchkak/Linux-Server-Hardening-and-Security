@@ -1,0 +1,41 @@
+---
+# Pakete fuer Auditierung und Dateiintegritaet. Bewusst ohne Fail2ban/UFW:
+# die Firewall wird von scripts/harden-firewall.sh mit Rollback und
+# Portpruefung gesetzt, damit ein Rollout den Fernzugriff nicht abschneidet.
+hardening_packages:
+  - auditd
+  - audispd-plugins
+  - aide
+  - aide-common
+
+# Repository-Wurzel: eine Ebene ueber dem Playbook (ansible/).
+repo_root: "{{ playbook_dir }}/.."
+
+# SSH-Zielzustand. Das Repository nutzt Port 2222; in einer Umgebung, deren
+# Portweiterleitung noch auf 22 zeigt, mit `-e sshd_port=22` ueberschreiben.
+sshd_port: 2222
+sshd_dropin: /etc/ssh/sshd_config.d/99-hardening.conf
+
+# Ubuntu-Bilder legen 50-cloud-init.conf mit "PasswordAuthentication yes" an.
+# Da sshd den ERSTEN Wert nimmt und das Drop-in-Verzeichnis vor der
+# Hauptkonfiguration eingebunden wird, gewinnt diese Datei sonst gegen
+# 99-hardening.conf. Sie wird deshalb deaktiviert und cloud-init so
+# konfiguriert, dass sie nicht neu entsteht.
+cloudinit_dropin: /etc/ssh/sshd_config.d/50-cloud-init.conf
+cloudinit_cfg: /etc/cloud/cloud.cfg.d/99-ssh-pwauth.cfg
+
+audit_rules_src: "{{ repo_root }}/config/audit/99-hardening.rules"
+audit_rules_dst: /etc/audit/rules.d/99-hardening.rules
+# Erwartete Anzahl aus der Datei selbst, nicht fest verdrahtet.
+audit_expected_rules: "{{ lookup('file', audit_rules_src) | regex_findall('(?m)^-(?:w|a) ') | length }}"
+
+aide_conf_src: "{{ repo_root }}/config/aide/aide-lab.conf"
+aide_conf_dst: /etc/aide/aide-lab.conf
+
+sysctl_file: /etc/sysctl.d/99-hardening.conf
+sysctl_settings:
+  net.ipv4.tcp_syncookies: 1
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.all.accept_source_route: 0
+  net.ipv4.conf.all.log_martians: 1
+  kernel.randomize_va_space: 2

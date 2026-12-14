@@ -1,0 +1,29 @@
+---
+- name: sshd-Konfiguration pruefen und neu laden
+  ansible.builtin.shell: |
+    set -eu
+    /usr/sbin/sshd -t
+    systemctl reload ssh
+  changed_when: true
+
+- name: sysctl neu laden
+  ansible.builtin.command:
+    cmd: sysctl --system
+  changed_when: true
+
+- name: Audit-Regeln laden und pruefen
+  ansible.builtin.shell: |
+    set -eu
+    systemctl restart auditd
+    for i in $(seq 1 20); do
+      loaded="$(auditctl -l | grep -cE '^-(w|a) ' || true)"
+      enabled="$(auditctl -s | awk '/^enabled/ {print $2}')"
+      if [ "$loaded" -eq "{{ audit_expected_rules }}" ] && [ "$enabled" = "2" ]; then
+        echo "OK: $loaded/{{ audit_expected_rules }} Regeln geladen, enabled=$enabled"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "FEHLER: $loaded/{{ audit_expected_rules }} Regeln, enabled=$enabled"
+    exit 1
+  changed_when: true

@@ -1,0 +1,14 @@
+# Verwaltet von Ansible (Rolle linux_hardening).
+# Referenz: config/sshd/99-hardening.conf im Repository.
+# Aenderungen hier werden beim naechsten Lauf ueberschrieben.
+Port {{ sshd_port }}
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+PermitEmptyPasswords no
+MaxAuthTries 3
+LoginGraceTime 30
+ClientAliveInterval 300
+ClientAliveCountMax 2
+X11Forwarding no

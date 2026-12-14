@@ -14,7 +14,7 @@ das den Zielzustand nachweisbar macht.
 | **Umgebung** | Ubuntu 26.04.1 LTS, systemd, OpenSSH 10.2p1, UFW, Fail2ban 1.1.0, auditd 4.1.2, AIDE 0.19.2, google-authenticator 1.11 |
 | **Themen** | SSH-Härtung, UFW, Fail2ban, sysctl, auditd, AIDE, TOTP, Debian/Ubuntu, Bash |
 | **Bezug** | Fachinformatiker für Systemintegration |
-| **CI** | GitHub Actions: Bash-Syntax und ShellCheck (Fehlerstufe) |
+| **CI** | GitHub Actions: Bash-Syntax/ShellCheck und Ansible-Syntaxcheck |
 
 ---
 
@@ -333,6 +333,43 @@ endet mit Exit-Code 1, sobald ein `[FAIL]` auftritt — damit ist es für CI ode
 Cron geeignet. Mit `--only audit,aide,2fa` lassen sich nur die neuen
 Abschnitte prüfen, etwa in einer Umgebung ohne SSH-Dienst.
 
+### Optional: Ansible-Rolle
+
+Die Bash-Skripte sind gut, um die Reihenfolge und die Wirkung einzelner
+Änderungen zu verstehen. Für denselben Zustand auf mehreren Hosts liegt im
+Ordner [`ansible/`](ansible/) eine idempotente Rolle `linux_hardening`.
+Sie setzt auditd/AIDE, Kernel-Parameter und den SSH-Drop-in; UFW/Fail2ban
+bleiben bewusst bei den Skripten, weil die Firewall-Reihenfolge eine
+interaktive Sicherheitsprüfung braucht.
+
+```bash
+cd ansible
+ansible-playbook --syntax-check -i inventory/hosts.ini playbook.yml
+ansible-playbook -i inventory/hosts.ini playbook.yml -e sshd_port=22
+```
+
+Auf der Verifikations-VM (lokaler Lauf, `-e sshd_port=22` passend zur
+bestehenden Portweiterleitung) war das Ergebnis:
+
+| Lauf | Ergebnis |
+|---|---|
+| 1. Apply (erster Lauf) | `ok=16 changed=6 failed=0` |
+| 2. Idempotenz (zweiter Lauf) | `ok=14 changed=0 failed=0` |
+| 3. Drift absichtlich erzeugt (Sysctl-Laufzeitwert, Audit-Regeldatei, cloud-init-Drop-in) | `ok=18 changed=5 failed=0` (Laufzeit-Sysctl, Audit-Datei, cloud-init-Drop-in/SSH-Drop-in/Reload korrigiert) |
+| 4. Idempotenz nach Reparatur | `ok=15 changed=0 skipped=1 failed=0` |
+| 5. Nach sauberem Reboot | `ok=15 changed=0 skipped=1 failed=0` |
+
+Die abweichenden `ok`/`skipped`-Zahlen zwischen Lauf 2 und 4/5 kommen von zwei
+zusätzlichen Prüf-Tasks, die nach Lauf 2 eingebaut wurden: Sie lesen den
+aktuellen Sysctl-Laufzeitzustand und setzen nur abweichende Werte sofort
+(`changed`, sonst `skipped`). Genau dieser Fall war im Drift-Test sichtbar
+(Datei korrekt, Laufzeitwert noch `0`) und wurde dadurch behoben.
+
+`sshd -T` zeigte danach `port 22`, `passwordauthentication no`,
+`permitrootlogin no`; die deaktivierte `50-cloud-init.conf` wurde beim Neustart
+nicht wieder angelegt; `auditd` blieb bei `20/20` Regeln, `enabled=2`;
+`verify-hardening.sh --only audit,aide,2fa,kernel` meldete `15 OK, 1 WARN, 0 FAIL`.
+
 ---
 
 ## 6. Verifikation und Testprotokoll
@@ -489,11 +526,17 @@ WARN war dort der fehlende Audit-Kernel.
 | T23 | SSH-Login mit falschem TOTP (VM) | abgelehnt | **bestanden** (`Failed keyboard-interactive/pam`) |
 | T24 | `verify --only audit,aide,2fa,kernel` (VM) | 0 FAIL | **bestanden** (15 OK, 1 WARN) |
 | T25 | `harden-system.sh` (VM) | Kernel-Parameter gesetzt | **bestanden** (5/5 OK) |
+| T26 | Ansible-Rolle (VM, lokal) | Idempotenz + Drift-Reparatur | **bestanden** (1. Lauf `changed=6`, 2. `changed=0`, Drift-Reparatur `changed=5`, danach/neuer Boot `changed=0`) |
 
-T1–T12 liefen am 13.–14.12.2026 in WSL2; T13–T25 am 14.12.2026 auf der
+T1–T12 liefen am 13.–14.12.2026 in WSL2; T13–T26 am 14.12.2026 auf der
 VirtualBox-VM mit Kernel `7.0.0-30-generic`. Die eine WARN bei T24 ist
 beabsichtigt: TOTP ist nicht dauerhaft in `sshd` eingebunden, der echte Login
 wurde aber mit einer temporären zweiten Instanz nachgewiesen (T22/T23).
+
+Zusätzlich wurde ein realer TCP-Portscan vom Host gegen die Portweiterleitung
+der VM ausgeführt (`127.0.0.1:2222` offen, SSH-Banner sichtbar; 21/22/23/80/443
+closed/filtered im Scan). Ergebnis:
+[`evidence/portscan-2222-2026-12-14.txt`](evidence/portscan-2222-2026-12-14.txt).
 
 **CI-Prüfung:** GitHub Actions prüft die Bash-Syntax und führt ShellCheck auf
 Fehlerstufe aus. Der erste Lauf war erfolgreich (Lauf 49111720546).
@@ -623,7 +666,8 @@ Schlüssel noch Firewall noch Fail2ban.
 - **AIDE-Berichte per Mail** oder in ein zentrales Log-System leiten
 - **CrowdSec** statt Fail2ban, mit Community-Sperrlisten
 - **Lynis** oder **OpenSCAP** für einen CIS-Benchmark-Vergleich
-- **Ansible**-Rolle statt Bash, um mehrere Server gleichzeitig zu härten
+- **Ansible-Rolle ausbauen** (UFW/Fail2ban erst nach einer separaten
+  Port-Erreichbarkeitsprüfung, damit der Rollout den Zugang nicht abschneidet)
 - Automatischer Neustart in ein Wartungsfenster nach Kernel-Updates
 
 ---
@@ -680,9 +724,15 @@ Unterschied zwischen einer Konfiguration und einem Nachweis.
 │   ├── fail2ban/99-ssh-hardening.local
 │   ├── audit/99-hardening.rules
 │   └── aide/aide-lab.conf
+├── ansible/                     # idempotente Rolle (VM-Nachweis: changed=0 im zweiten Lauf)
+│   ├── inventory/hosts.ini
+│   ├── playbook.yml
+│   └── roles/linux_hardening/
 ├── docs/
 │   ├── Projektdokumentation.md
 │   └── Verifikation-VM-2026-12-14.md   # echter VM-Lauf (auditd, AIDE, TOTP)
+├── evidence/
+│   └── portscan-2222-2026-12-14.txt     # realer Socket-Scan gegen die VM-Portweiterleitung
 └── images/
     ├── ufw-status-vorher.png              # Ausgangszustand (VirtualBox)
     ├── sshd-effektive-konfiguration.png
